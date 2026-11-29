@@ -398,13 +398,13 @@
                         </div>
                     </div>
 
-                    <!-- Card 2: Chat do Chefe de Box via WebSocket (Google Gemini + API Gateway $default) -->
+                    <!-- Card 2: Chat do Chefe de Box via WebSocket (Strands Agents + Google Gemini + NTP.br) -->
                     <div class="gemini-chat-panel">
                         <div class="gemini-chat-header">
                             <div class="gemini-chat-title-group">
-                                <span class="gemini-chat-badge">IA • GOOGLE GEMINI + WEBSOCKET ($DEFAULT)</span>
-                                <h3>🤖 Chefe de Box (Chat IA)</h3>
-                                <p>Analisa seus chutes sem saber a moto do dia. <strong>Zera os pontos da rodada ao usar.</strong></p>
+                                <span class="gemini-chat-badge">STRANDS AGENTS • GEMINI + NTP.BR (HORA CERTA)</span>
+                                <h3>🤖 Chefe de Box (Strands Agent)</h3>
+                                <p>Lembra de mensagens anteriores, consulta a hora oficial em <code>relogio.ntp.br/horacerta/glight.php</code> e analisa seus chutes.</p>
                             </div>
 
                             <div class="gemini-ws-meta">
@@ -490,6 +490,14 @@
                             }
 
                             <div class="gemini-quick-questions">
+                                <button
+                                    type="button"
+                                    class="quick-chip"
+                                    [disabled]="geminiChat.isSending()"
+                                    (click)="sendQuickQuestion('Qual é a hora correta atual do Brasil segundo o relogio.ntp.br e o que conversamos nas mensagens anteriores?')"
+                                >
+                                    🕒 Hora certa do Brasil (NTP.br)
+                                </button>
                                 <button
                                     type="button"
                                     class="quick-chip"

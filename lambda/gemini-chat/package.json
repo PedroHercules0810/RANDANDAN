@@ -5,6 +5,8 @@
   "type": "module",
   "main": "index.mjs",
   "dependencies": {
-    "@google/genai": "^1.0.0"
+    "@google/genai": "^2.32.0",
+    "@strands-agents/sdk": "^1.27.0",
+    "zod": "^4.6.7"
   }
 }

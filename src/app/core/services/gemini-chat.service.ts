@@ -20,7 +20,7 @@ const DEFAULT_WS_ENDPOINT = 'wss://api.pedrohercules.dengoso.web.ufersa.dev.br';
 const WELCOME_MESSAGE: ChatMessage = {
   id: 'welcome-msg',
   role: 'system',
-  text: 'Olá, piloto! Sou o Chefe de Box RANDANDAN (powered by Google Gemini). Não sei qual é a moto secreta do dia, mas posso analisar seus palpites e dar dicas técnicas do catálogo! Atenção: enviar uma pergunta neste chat zera a sua pontuação na rodada atual.',
+  text: 'Olá, piloto! Sou o Chefe de Box RANDANDAN — Agente de IA construído com Strands Agents (strandsagents.com) + Google Gemini. Lembro das suas mensagens anteriores, informo a Hora Legal Brasileira oficial (https://relogio.ntp.br/horacerta/glight.php) e dou dicas do catálogo de motos!',
   timestamp: '00:00:00',
 };
 
@@ -215,7 +215,7 @@ export class GeminiChatService {
     const round = this.gameService.getRound(mode);
     const historyForGemini = this.messagesSignal()
       .filter((m) => m.role === 'user' || m.role === 'model')
-      .slice(-6)
+      .slice(-12)
       .map((m) => ({ role: m.role, text: m.text }));
 
     const now = new Date();

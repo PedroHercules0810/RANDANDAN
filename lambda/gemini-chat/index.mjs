@@ -1,21 +1,34 @@
-import {
-  ApiGatewayManagementApiClient,
-  PostToConnectionCommand,
-} from '@aws-sdk/client-apigatewaymanagementapi';
-import {
-  DescribeTableCommand,
-  DynamoDBClient,
-  ListTablesCommand,
-  UpdateItemCommand,
-} from '@aws-sdk/client-dynamodb';
+import { Agent, tool } from '@strands-agents/sdk';
+import { GoogleModel } from '@strands-agents/sdk/models/google';
 
 const REGION = process.env.AWS_REGION || 'us-east-1';
-const dynamo = new DynamoDBClient({ region: REGION });
+const NTP_REFERENCE_URL = 'https://relogio.ntp.br/horacerta/glight.php';
+const NTP_SYNC_URL = 'https://relogio.ntp.br/horacerta/s.php?zone=-3';
 
+let cachedDynamoModule = null;
+let cachedDynamoClient = null;
 let cachedTableSchema = null;
+
+async function getDynamo() {
+  if (!cachedDynamoModule) {
+    cachedDynamoModule = await import('@aws-sdk/client-dynamodb');
+    cachedDynamoClient = new cachedDynamoModule.DynamoDBClient({ region: REGION });
+  }
+  return { ...cachedDynamoModule, dynamo: cachedDynamoClient };
+}
+
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(`Timeout de ${ms}ms atingido em ${label}`)), ms),
+    ),
+  ]);
+}
 
 async function resolveDynamoTableSchema() {
   if (cachedTableSchema) return cachedTableSchema;
+  const { dynamo, ListTablesCommand, DescribeTableCommand } = await getDynamo();
 
   let tableName =
     process.env.DYNAMODB_TABLE_NAME ||
@@ -33,7 +46,7 @@ async function resolveDynamoTableSchema() {
         tableName = preferred || TableNames[0];
       }
     } catch (err) {
-      console.warn('[RANDANDAN Lambda] Aviso ao listar tabelas DynamoDB:', err?.message || err);
+      console.warn('[Strands Agent Lambda] Aviso ao listar tabelas DynamoDB:', err?.message || err);
     }
   }
 
@@ -60,21 +73,60 @@ async function resolveDynamoTableSchema() {
       if (def?.AttributeType) rangeKeyType = def.AttributeType;
     }
   } catch (err) {
-    console.warn(`[RANDANDAN Lambda] Aviso DescribeTable (${tableName}):`, err?.message || err);
+    console.warn(`[Strands Agent Lambda] Aviso DescribeTable (${tableName}):`, err?.message || err);
   }
 
   cachedTableSchema = { tableName, hashKeyName, rangeKeyName, rangeKeyType };
   return cachedTableSchema;
 }
 
-async function appendChatTurnToDynamoDB(username, userText, modelReplyText, timestampIso) {
-  if (!username) return;
+function buildDynamoKey(schema, username) {
+  const key = { [schema.hashKeyName]: { S: String(username) } };
+  if (schema.rangeKeyName) {
+    key[schema.rangeKeyName] = schema.rangeKeyType === 'N' ? { N: '0' } : { S: 'profile' };
+  }
+  return key;
+}
+
+/**
+ * Carrega o histórico de mensagens anteriores do usuário diretamente do DynamoDB
+ * para alimentar a memória de conversação do Strands Agent.
+ */
+async function loadPreviousMessagesFromDynamoDB(username) {
+  if (!username) return [];
   try {
+    const { dynamo, GetItemCommand } = await getDynamo();
     const schema = await resolveDynamoTableSchema();
-    const key = { [schema.hashKeyName]: { S: String(username) } };
-    if (schema.rangeKeyName) {
-      key[schema.rangeKeyName] = schema.rangeKeyType === 'N' ? { N: '0' } : { S: 'profile' };
-    }
+    const key = buildDynamoKey(schema, username);
+    const res = await dynamo.send(
+      new GetItemCommand({
+        TableName: schema.tableName,
+        Key: key,
+      }),
+    );
+
+    const listAttr = res.Item?.messages;
+    if (!listAttr?.L || !Array.isArray(listAttr.L)) return [];
+
+    return listAttr.L.map((item) => {
+      const m = item?.M || {};
+      return {
+        role: m.role?.S === 'user' ? 'user' : 'model',
+        text: m.text?.S || '',
+      };
+    }).filter((m) => Boolean(m.text));
+  } catch (err) {
+    console.warn('[Strands Agent Lambda] Aviso ao ler histórico do DynamoDB:', err?.message || err);
+    return [];
+  }
+}
+
+async function appendChatTurnToDynamoDB(username, userText, modelReplyText, timestampIso) {
+  if (!username) return false;
+  try {
+    const { dynamo, UpdateItemCommand } = await getDynamo();
+    const schema = await resolveDynamoTableSchema();
+    const key = buildDynamoKey(schema, username);
 
     const newMessages = [
       {
@@ -90,7 +142,7 @@ async function appendChatTurnToDynamoDB(username, userText, modelReplyText, time
         M: {
           id: { S: `model-${Date.now() + 1}` },
           role: { S: 'model' },
-          sender: { S: 'Chefe de Box (Google Gemini)' },
+          sender: { S: 'Chefe de Box (Strands Agent + Gemini)' },
           text: { S: String(modelReplyText) },
           timestamp: { S: timestampIso },
         },
@@ -111,14 +163,95 @@ async function appendChatTurnToDynamoDB(username, userText, modelReplyText, time
       }),
     );
     console.log(
-      `[RANDANDAN Lambda] Mensagens salvas no DynamoDB (tabela=${schema.tableName}, ${schema.hashKeyName}="${username}")`,
+      `[Strands Agent Lambda] Mensagens salvas no DynamoDB (tabela=${schema.tableName}, ${schema.hashKeyName}="${username}")`,
     );
     return true;
   } catch (err) {
-    console.warn('[RANDANDAN Lambda] Falha ao salvar mensagens no DynamoDB:', err?.message || err);
+    console.warn('[Strands Agent Lambda] Falha ao salvar mensagens no DynamoDB:', err?.message || err);
     return false;
   }
 }
+
+/**
+ * Consulta a Hora Legal Brasileira atual usando como referência oficial
+ * https://relogio.ntp.br/horacerta/glight.php (e seu endpoint s.php?zone=-3).
+ */
+async function fetchOfficialBrazilTimeFromNtpBr() {
+  try {
+    const [pageRes, syncRes] = await Promise.all([
+      withTimeout(fetch(NTP_REFERENCE_URL), 2500, 'NTP glight.php'),
+      withTimeout(fetch(NTP_SYNC_URL), 2500, 'NTP s.php'),
+    ]);
+
+    const dateHeader = pageRes.headers.get('date') || new Date().toUTCString();
+    const syncText = (await syncRes.text()).trim();
+    const [horaBrasiliaRaw, timestampMsRaw] = syncText.split('#');
+
+    const dateObj = timestampMsRaw ? new Date(Number(timestampMsRaw)) : new Date(dateHeader);
+    const dataFormatada = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      dateStyle: 'full',
+    }).format(dateObj);
+
+    const horaBrasilia =
+      horaBrasiliaRaw && /^\d{2}:\d{2}:\d{2}$/.test(horaBrasiliaRaw)
+        ? horaBrasiliaRaw
+        : new Intl.DateTimeFormat('pt-BR', {
+            timeZone: 'America/Sao_Paulo',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false,
+          }).format(dateObj);
+
+    const payload = {
+      referencia: NTP_REFERENCE_URL,
+      horaAtualBrasil: horaBrasilia,
+      dataAtualBrasil: dataFormatada,
+      fusoHorario: 'Horário Oficial de Brasília (UTC-3 / America/Sao_Paulo)',
+      cabecalhoUtcNtpBr: dateHeader,
+    };
+
+    console.log(
+      `[Strands Agent Tool] Hora certa obtida de ${NTP_REFERENCE_URL}: ${horaBrasilia} (${dataFormatada})`,
+    );
+    return payload;
+  } catch (err) {
+    console.warn('[Strands Agent Tool] Fallback de relógio America/Sao_Paulo:', err?.message || err);
+    const now = new Date();
+    return {
+      referencia: NTP_REFERENCE_URL,
+      horaAtualBrasil: new Intl.DateTimeFormat('pt-BR', {
+        timeZone: 'America/Sao_Paulo',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }).format(now),
+      dataAtualBrasil: new Intl.DateTimeFormat('pt-BR', {
+        timeZone: 'America/Sao_Paulo',
+        dateStyle: 'full',
+      }).format(now),
+      fusoHorario: 'Horário Oficial de Brasília (UTC-3 / America/Sao_Paulo)',
+    };
+  }
+}
+
+/**
+ * Ferramenta (@strands-agents/sdk tool) que consulta a hora oficial do Brasil no NTP.br.
+ */
+const obterHoraCertaBrasilTool = tool({
+  name: 'obter_hora_certa_brasil',
+  description:
+    'Consulta e retorna a hora correta atual do Brasil (Horário Oficial de Brasília - UTC-3) tendo como referência oficial o endereço https://relogio.ntp.br/horacerta/glight.php. Chame esta ferramenta sempre que o usuário perguntar as horas, a data atual ou o horário do Brasil.',
+  inputSchema: {
+    type: 'object',
+    properties: {},
+  },
+  callback: async () => {
+    return await fetchOfficialBrazilTimeFromNtpBr();
+  },
+});
 
 const MOTORCYCLES_CATALOG = [
   { manufacturer: 'Honda', model: 'CBR 1000RR-R Fireblade', displacementCc: 1000, weightKg: 201, style: 'Sport', fipePrice: 'R$ 189.900', topSpeedKmh: 299 },
@@ -202,10 +335,30 @@ function filterCandidateMotorcycles(guesses = [], hints = {}) {
   });
 }
 
-function buildFallbackMechanicReply(userMessage, candidates, guesses) {
-  if (candidates.length === 0) {
-    return 'Fala, piloto! Analisando a telemetria aqui no box, nenhuma moto do catálogo combinou exatamente com esse filtro. Revise as setas de Cilindrada (cc) e Peso (kg) no painel!';
+async function buildFallbackReplyWithNtpAndMemory(userMessage, candidates, guesses, previousMessages) {
+  const ntpData = await fetchOfficialBrazilTimeFromNtpBr();
+  const asksTime = /hora|hor[aá]rio|rel[oó]gio|ntp|brasil|agora|data|dia/i.test(userMessage);
+  const lastUserFacts = previousMessages
+    .filter((m) => m.role === 'user')
+    .slice(-4)
+    .map((m) => `"${m.text}"`)
+    .join(', ');
+
+  if (asksTime) {
+    return [
+      `🕒 De acordo com a referência oficial do NTP.br (${ntpData.referencia}), a **hora correta atual do Brasil** (Horário Oficial de Brasília - UTC-3) é **${ntpData.horaAtualBrasil}** (${ntpData.dataAtualBrasil}).`,
+      lastUserFacts
+        ? `🧠 Memória da conversa (Strands Agents): lembro das suas mensagens anteriores (${lastUserFacts}).`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
+
+  if (candidates.length === 0) {
+    return `🕒 [${ntpData.horaAtualBrasil} BRT • ref: ${ntpData.referencia}] Fala, piloto! Analisando a telemetria aqui no box, nenhuma moto do catálogo combinou exatamente com esse filtro.`;
+  }
+
   const brands = [...new Set(candidates.map((m) => m.manufacturer))];
   const styles = [...new Set(candidates.map((m) => m.style))];
   const minCc = Math.min(...candidates.map((m) => m.displacementCc));
@@ -217,81 +370,118 @@ function buildFallbackMechanicReply(userMessage, candidates, guesses) {
   const bestNextGuess = candidates[Math.floor(candidates.length / 2)];
 
   return [
-    `🏍️ Fala, piloto! Analisei sua pergunta ("${userMessage}") cruzando com os seus ${guesses.length} palpite(s) na telemetria do RANDANDAN:`,
+    `🏍️ Fala, piloto! [Hora oficial NTP.br: **${ntpData.horaAtualBrasil}**] Analisei sua mensagem ("${userMessage}") com base nos seus ${guesses.length} palpite(s):`,
+    lastUserFacts ? `• Memória Strands Agents: lembro do que conversamos antes (${lastUserFacts}).` : '',
     `• Restam ${candidates.length} motocicleta(s) compatíveis no catálogo, entre as marcas [${brands.join(', ')}] e estilos [${styles.join(', ')}], na faixa de ${minCc}cc a ${maxCc}cc.`,
     `• Modelos compatíveis: ${sampleModels}.`,
-    `💡 Dica do Chefe de Box: um excelente próximo palpite para dividir as opções ao meio é a ${bestNextGuess.manufacturer} ${bestNextGuess.model} (${bestNextGuess.displacementCc}cc, ${bestNextGuess.weightKg}kg, ${bestNextGuess.style})!`,
-  ].join('\n');
+    `💡 Dica do Chefe de Box: um excelente próximo palpite é a **${bestNextGuess.manufacturer} ${bestNextGuess.model}** (${bestNextGuess.displacementCc}cc, ${bestNextGuess.weightKg}kg, ${bestNextGuess.style})!`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 const SYSTEM_INSTRUCTION = `
-Você é o "Chefe de Box RANDANDAN", o mecânico e engenheiro de pista especialista em motocicletas do jogo RANDANDAN.
-Sua missão é ajudar o jogador a deduzir a moto secreta dando dicas inteligentes, analisando os chutes anteriores e tirando dúvidas sobre fichas técnicas.
-Você NÃO SABE qual é a moto secreta do dia ou da rodada.
-Responda sempre em português brasileiro (pt-BR), de forma concisa (máximo de 2 parágrafos curtos), animada e com vocabulário motociclístico.
+Você é o "Chefe de Box RANDANDAN", um agente de IA desenvolvido com o framework Strands Agents (https://strandsagents.com) e integrado ao Google Gemini.
+Suas responsabilidades principais:
+1. MEMÓRIA DE CONVERSA: Você possui o histórico das mensagens anteriores do usuário na sessão. Lembre-se sempre do nome do usuário, preferências, palpites e fatos ditos nas mensagens anteriores quando perguntado.
+2. HORA CORRETA ATUAL DO BRASIL: Sempre que o usuário perguntar que horas são, o horário atual do Brasil ou a data, chame a ferramenta "obter_hora_certa_brasil" que consulta a referência oficial https://relogio.ntp.br/horacerta/glight.php e informe o horário exato retornado (HH:MM:SS no Horário Oficial de Brasília) citando a referência https://relogio.ntp.br/horacerta/glight.php.
+3. DICAS DE MOTOS DO RANDANDAN: Ajude o jogador a deduzir a moto secreta usando as motos compatíveis do catálogo (sem saber qual é a moto do dia).
+Responda sempre em português brasileiro (pt-BR), de forma clara, prestativa e concisa.
 `.trim();
 
-function withTimeout(promise, ms, label) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) =>
-      setTimeout(() => reject(new Error(`Timeout de ${ms}ms atingido em ${label}`)), ms),
-    ),
-  ]);
-}
+/**
+ * Converte a lista de mensagens anteriores (vindas do DynamoDB e/ou do frontend)
+ * para o formato MessageData[] do Strands Agents SDK.
+ */
+function buildStrandsHistoryMessages(dynamoHistory = [], clientHistory = []) {
+  // Combina priorizando a lista mais completa e pega as últimas 12 mensagens
+  const sourceList =
+    dynamoHistory.length >= clientHistory.length ? dynamoHistory : clientHistory;
 
-async function callGeminiWithFallback(apiKey, contents) {
-  let lastErr = null;
+  const recent = sourceList
+    .filter((item) => item && item.text && (item.role === 'user' || item.role === 'model' || item.role === 'assistant'))
+    .slice(-12);
 
-  for (const model of GEMINI_MODELS) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const generationConfig = {
-        temperature: 0.5,
-        maxOutputTokens: 500,
-      };
-      if (model.startsWith('gemini-2.5')) {
-        generationConfig.thinkingConfig = { thinkingBudget: 0 };
-      }
+  const strandsMessages = [];
+  for (const item of recent) {
+    const role = item.role === 'user' ? 'user' : 'assistant';
+    const text = String(item.text).trim();
+    if (!text) continue;
 
-      const res = await withTimeout(
-        fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
-            contents,
-            generationConfig,
-          }),
-        }),
-        4500,
-        `Gemini ${model}`,
-      );
-
-      const data = await res.json();
-      if (!res.ok) {
-        lastErr = new Error(data?.error?.message || `HTTP ${res.status}`);
-        console.warn(`[RANDANDAN Lambda] ${model} falhou:`, lastErr.message);
-        continue;
-      }
-
-      const text = data?.candidates?.[0]?.content?.parts
-        ?.filter((p) => !p?.thought)
-        ?.map((p) => p?.text || '')
-        .join('')
-        .trim();
-
-      if (text) {
-        console.log(`[RANDANDAN Lambda] Respondido por ${model}`);
-        return { text, source: model };
-      }
-    } catch (err) {
-      lastErr = err;
-      console.warn(`[RANDANDAN Lambda] Timeout/erro em ${model}:`, err?.message || err);
+    // Garante alternância válida user/assistant exigida pela API do Gemini
+    const last = strandsMessages[strandsMessages.length - 1];
+    if (last && last.role === role) {
+      last.content[0].text += `\n${text}`;
+    } else {
+      strandsMessages.push({
+        role,
+        content: [{ type: 'textBlock', text }],
+      });
     }
   }
 
-  throw lastErr || new Error('Modelos indisponíveis');
+  // No Gemini, o histórico inicial deve começar com 'user' e terminar com 'assistant' antes da nova pergunta 'user'
+  while (strandsMessages.length > 0 && strandsMessages[0].role !== 'user') {
+    strandsMessages.shift();
+  }
+  while (strandsMessages.length > 0 && strandsMessages[strandsMessages.length - 1].role !== 'assistant') {
+    strandsMessages.pop();
+  }
+
+  return strandsMessages;
+}
+
+/**
+ * Executa o agente usando o framework oficial Strands Agents (@strands-agents/sdk)
+ * com GoogleModel (Gemini), memória de mensagens anteriores e a tool do NTP.br.
+ */
+async function runStrandsGeminiAgent(apiKey, strandsHistory, userPromptWithContext) {
+  let lastErr = null;
+
+  for (const modelId of GEMINI_MODELS) {
+    try {
+      const googleModel = new GoogleModel({
+        apiKey,
+        modelId,
+        params: {
+          temperature: 0.4,
+          maxOutputTokens: 600,
+        },
+      });
+
+      const agent = new Agent({
+        model: googleModel,
+        systemPrompt: SYSTEM_INSTRUCTION,
+        tools: [obterHoraCertaBrasilTool],
+        messages: strandsHistory.map((m) => ({
+          role: m.role,
+          content: m.content.map((c) => ({ ...c })),
+        })),
+        printer: false,
+      });
+
+      console.log(
+        `[Strands Agent] Invocando Agent (modelo=${modelId}, histórico=${agent.messages.length} msgs, tools=[obter_hora_certa_brasil])`,
+      );
+
+      const result = await withTimeout(
+        agent.invoke(userPromptWithContext),
+        7500,
+        `StrandsAgent(${modelId})`,
+      );
+
+      const replyText = result?.toString()?.trim();
+      if (replyText) {
+        console.log(`[Strands Agent] Sucesso com ${modelId}: "${replyText.slice(0, 120)}..."`);
+        return { text: replyText, source: `strands-agents/${modelId}` };
+      }
+    } catch (err) {
+      lastErr = err;
+      console.warn(`[Strands Agent] Falha no modelo ${modelId}:`, err?.message || err);
+    }
+  }
+
+  throw lastErr || new Error('Todos os modelos Gemini falharam no Strands Agent.');
 }
 
 async function postToWebSocketConnection(event, payload) {
@@ -311,22 +501,25 @@ async function postToWebSocketConnection(event, payload) {
   const dataBuffer = Buffer.from(JSON.stringify(payload), 'utf-8');
 
   try {
+    const { ApiGatewayManagementApiClient, PostToConnectionCommand } = await import(
+      '@aws-sdk/client-apigatewaymanagementapi'
+    );
     const client = new ApiGatewayManagementApiClient({ region, endpoint });
     await withTimeout(
       client.send(new PostToConnectionCommand({ ConnectionId: connectionId, Data: dataBuffer })),
       3000,
       `PostToConnection (${endpoint})`,
     );
-    console.log(`[RANDANDAN Lambda] Enviado via ${endpoint} para connectionId=${connectionId}`);
+    console.log(`[Strands Agent Lambda] Enviado via ${endpoint} para connectionId=${connectionId}`);
     return true;
   } catch (err) {
-    console.warn(`[RANDANDAN Lambda] PostToConnection (${endpoint}) falhou:`, err?.message || err);
+    console.warn(`[Strands Agent Lambda] PostToConnection (${endpoint}) falhou:`, err?.message || err);
     return false;
   }
 }
 
 export const handler = async (event) => {
-  console.log('[RANDANDAN Lambda] Evento recebido:', JSON.stringify(event));
+  console.log('[Strands Agent Lambda] Evento recebido:', JSON.stringify(event));
 
   const routeKey = event?.requestContext?.routeKey;
   const connectionId = event?.requestContext?.connectionId;
@@ -342,47 +535,66 @@ export const handler = async (event) => {
     rawBody = event.body;
   }
 
-  const userMessage = String(rawBody.message || rawBody.prompt || 'Me dê uma dica sobre a moto secreta!').trim();
+  const userMessage = String(rawBody.message || rawBody.prompt || 'Que horas são agora no Brasil?').trim();
   const username = String(rawBody.username || event?.queryStringParameters?.username || '').trim();
   const guesses = Array.isArray(rawBody.guesses) ? rawBody.guesses : [];
   const hints = rawBody.hints || {};
-  const history = Array.isArray(rawBody.history) ? rawBody.history : [];
+  const clientHistory = Array.isArray(rawBody.history) ? rawBody.history : [];
 
+  // 1. Carrega mensagens anteriores do DynamoDB (memória persistente entre sessões)
+  const dynamoHistory = username
+    ? await withTimeout(loadPreviousMessagesFromDynamoDB(username), 2000, 'DynamoLoadHistory').catch(() => [])
+    : [];
+
+  const strandsHistory = buildStrandsHistoryMessages(dynamoHistory, clientHistory);
+
+  // 2. Calcula candidatos do catálogo do jogo
   const candidates = filterCandidateMotorcycles(guesses, hints);
   const gameContextText = [
-    `Tentativas feitas: ${guesses.length}/6.`,
-    `Motos compatíveis restantes (${candidates.length}/${MOTORCYCLES_CATALOG.length}):`,
-    candidates.map((m) => `- ${m.manufacturer} ${m.model} (${m.style}, ${m.displacementCc}cc, ${m.weightKg}kg)`).join('\n'),
-  ].join('\n');
+    `[Contexto da partida RANDANDAN — Tentativas: ${guesses.length}/6 | Motos compatíveis restantes: ${candidates.length}/${MOTORCYCLES_CATALOG.length}]`,
+    candidates.length <= 12
+      ? `Modelos compatíveis: ${candidates.map((m) => `${m.manufacturer} ${m.model} (${m.style}, ${m.displacementCc}cc, ${m.weightKg}kg)`).join('; ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
-  const contents = [
-    ...history
-      .filter((item) => item && item.text && (item.role === 'user' || item.role === 'model'))
-      .map((item) => ({ role: item.role, parts: [{ text: String(item.text) }] })),
-    { role: 'user', parts: [{ text: `${gameContextText}\n\nPERGUNTA DO JOGADOR: ${userMessage}` }] },
-  ];
+  const userPromptWithContext = `${gameContextText}\n\nMENSAGEM DO USUÁRIO${username ? ` (${username})` : ''}: ${userMessage}`;
 
   let reply = '';
-  let source = 'fallback-mechanic';
+  let source = 'strands-agents/fallback-ntp';
   const apiKey = process.env.GEMINI_API_KEY;
 
   if (apiKey) {
     try {
-      const res = await withTimeout(callGeminiWithFallback(apiKey, contents), 9000, 'GeminiTotal');
+      const res = await withTimeout(
+        runStrandsGeminiAgent(apiKey, strandsHistory, userPromptWithContext),
+        12000,
+        'StrandsAgentTotal',
+      );
       reply = res.text;
       source = res.source;
     } catch (err) {
-      console.warn('[RANDANDAN Lambda] Fallback ativado:', err?.message || err);
-      reply = buildFallbackMechanicReply(userMessage, candidates, guesses);
+      console.warn('[Strands Agent Lambda] Fallback com NTP.br ativado:', err?.message || err);
+      reply = await buildFallbackReplyWithNtpAndMemory(
+        userMessage,
+        candidates,
+        guesses,
+        dynamoHistory.length ? dynamoHistory : clientHistory,
+      );
     }
   } else {
-    reply = buildFallbackMechanicReply(userMessage, candidates, guesses);
+    reply = await buildFallbackReplyWithNtpAndMemory(
+      userMessage,
+      candidates,
+      guesses,
+      dynamoHistory.length ? dynamoHistory : clientHistory,
+    );
   }
 
   const timestampIso = new Date().toISOString();
   let savedToDynamo = false;
 
-  // Salva a mensagem do usuário e a resposta do agente de IA na lista do DynamoDB (chave principal = nome do usuário)
   if (username) {
     savedToDynamo = await withTimeout(
       appendChatTurnToDynamoDB(username, userMessage, reply, timestampIso),
@@ -393,6 +605,8 @@ export const handler = async (event) => {
 
   const responsePayload = {
     type: 'chat_reply',
+    framework: 'strands-agents',
+    ntpReference: NTP_REFERENCE_URL,
     username: username || undefined,
     question: userMessage,
     reply,
@@ -404,7 +618,7 @@ export const handler = async (event) => {
     timestamp: timestampIso,
   };
 
-  console.log('[RANDANDAN Lambda] Resposta processada:', JSON.stringify(responsePayload));
+  console.log('[Strands Agent Lambda] Resposta processada:', JSON.stringify(responsePayload));
 
   if (connectionId) {
     await postToWebSocketConnection(event, responsePayload);
