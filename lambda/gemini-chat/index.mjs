@@ -303,9 +303,9 @@ const CORS_HEADERS = {
 };
 
 const GEMINI_MODELS = [
-  'gemini-2.0-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.0-flash',
 ];
 
 function isMiss(status) {
@@ -338,55 +338,86 @@ function filterCandidateMotorcycles(guesses = [], hints = {}) {
 async function buildFallbackReplyWithNtpAndMemory(userMessage, candidates, guesses, previousMessages) {
   const ntpData = await fetchOfficialBrazilTimeFromNtpBr();
   const asksTime = /hora|hor[aá]rio|rel[oó]gio|ntp|brasil|agora|data|dia/i.test(userMessage);
-  const lastUserFacts = previousMessages
-    .filter((m) => m.role === 'user')
-    .slice(-4)
-    .map((m) => `"${m.text}"`)
-    .join(', ');
+  const asksMemory = /meu nome|qual moto|lembra|disse|conversa|anterior|favorit/i.test(userMessage);
+  const asksHints = /dica|palpite|chute|restam|cat[aá]logo|compat[ií]ve|qual moto|ajuda/i.test(userMessage);
+
+  // Extrai fatos ditos pelo usuário (nome, moto favorita, etc.) da mensagem atual e do histórico
+  const allUserTexts = [
+    ...previousMessages.filter((m) => m.role === 'user').map((m) => m.text),
+    userMessage,
+  ];
+  let rememberedName = null;
+  let rememberedBike = null;
+  for (const txt of allUserTexts) {
+    const nameMatch = txt.match(/meu nome [eé]\s+([a-zA-ZÀ-ÿ0-9_-]+)/i);
+    if (nameMatch?.[1]) rememberedName = nameMatch[1];
+    const bikeMatch = txt.match(/(?:moto favorita|gosto d[aeo]|amo a|prefiro a)\s+(?:[eé]\s+(?:a\s+|o\s+)?)?([a-zA-Z0-9\s-]{2,30})/i);
+    if (bikeMatch?.[1]) rememberedBike = bikeMatch[1].replace(/[.!?]+$/, '').trim();
+  }
+
+  if (asksTime && asksMemory) {
+    const memParts = [];
+    if (rememberedName) memParts.push(`seu nome é **${rememberedName}**`);
+    if (rememberedBike) memParts.push(`sua moto favorita é a **${rememberedBike}**`);
+    const memText = memParts.length
+      ? `🧠 Claro que lembro! Você me disse que ${memParts.join(' e ')}.`
+      : `🧠 Lembro das nossas mensagens anteriores (${allUserTexts.slice(-3, -1).map((t) => `"${t}"`).join(', ') || 'início da conversa'}).`;
+    return `${memText}\n\n🕒 Agora são exatamente **${ntpData.horaAtualBrasil}** no Brasil (${ntpData.dataAtualBrasil}), segundo ${ntpData.referencia}.`;
+  }
 
   if (asksTime) {
-    return [
-      `🕒 De acordo com a referência oficial do NTP.br (${ntpData.referencia}), a **hora correta atual do Brasil** (Horário Oficial de Brasília - UTC-3) é **${ntpData.horaAtualBrasil}** (${ntpData.dataAtualBrasil}).`,
-      lastUserFacts
-        ? `🧠 Memória da conversa (Strands Agents): lembro das suas mensagens anteriores (${lastUserFacts}).`
-        : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    return `🕒 De acordo com ${ntpData.referencia}, a hora oficial do Brasil agora é **${ntpData.horaAtualBrasil}** (${ntpData.dataAtualBrasil}).`;
+  }
+
+  if (asksMemory && !asksHints) {
+    const memParts = [];
+    if (rememberedName) memParts.push(`seu nome é **${rememberedName}**`);
+    if (rememberedBike) memParts.push(`sua moto favorita é a **${rememberedBike}**`);
+    if (memParts.length) {
+      return `🧠 Lembro sim! Você comentou que ${memParts.join(' e ')}. Como posso te ajudar agora?`;
+    }
+    const prev = previousMessages.filter((m) => m.role === 'user').slice(-3).map((m) => `"${m.text}"`);
+    return prev.length
+      ? `🧠 Lembro das suas mensagens anteriores: ${prev.join(', ')}.`
+      : 'Ainda estamos no começo da conversa! Pode me contar seu nome ou mandar uma pergunta.';
+  }
+
+  // Saudação / apresentação natural sem poluição de lista de 39 motos
+  if (!asksHints && guesses.length === 0) {
+    const greetingName = rememberedName ? `, **${rememberedName}**` : ', piloto';
+    const bikeNote = rememberedBike
+      ? ` A **${rememberedBike}** é uma máquina incrível! Já deixei anotado aqui.`
+      : '';
+    return `🏍️ Prazer em falar com você${greetingName}!${bikeNote} Quando quiser uma dica para descobrir a moto secreta ou saber a hora oficial do Brasil, é só chamar.`;
   }
 
   if (candidates.length === 0) {
-    return `🕒 [${ntpData.horaAtualBrasil} BRT • ref: ${ntpData.referencia}] Fala, piloto! Analisando a telemetria aqui no box, nenhuma moto do catálogo combinou exatamente com esse filtro.`;
+    return 'Fala, piloto! Nenhuma moto do catálogo combinou exatamente com esse filtro. Dê uma conferida nas setas de Cilindrada (cc) e Peso (kg) no tabuleiro!';
   }
 
   const brands = [...new Set(candidates.map((m) => m.manufacturer))];
-  const styles = [...new Set(candidates.map((m) => m.style))];
   const minCc = Math.min(...candidates.map((m) => m.displacementCc));
   const maxCc = Math.max(...candidates.map((m) => m.displacementCc));
   const sampleModels = candidates
-    .slice(0, 5)
-    .map((m) => `${m.manufacturer} ${m.model} (${m.style}, ${m.displacementCc}cc, ${m.weightKg}kg)`)
-    .join('; ');
+    .slice(0, 4)
+    .map((m) => `${m.manufacturer} ${m.model} (${m.displacementCc}cc)`)
+    .join(', ');
   const bestNextGuess = candidates[Math.floor(candidates.length / 2)];
 
   return [
-    `🏍️ Fala, piloto! [Hora oficial NTP.br: **${ntpData.horaAtualBrasil}**] Analisei sua mensagem ("${userMessage}") com base nos seus ${guesses.length} palpite(s):`,
-    lastUserFacts ? `• Memória Strands Agents: lembro do que conversamos antes (${lastUserFacts}).` : '',
-    `• Restam ${candidates.length} motocicleta(s) compatíveis no catálogo, entre as marcas [${brands.join(', ')}] e estilos [${styles.join(', ')}], na faixa de ${minCc}cc a ${maxCc}cc.`,
-    `• Modelos compatíveis: ${sampleModels}.`,
-    `💡 Dica do Chefe de Box: um excelente próximo palpite é a **${bestNextGuess.manufacturer} ${bestNextGuess.model}** (${bestNextGuess.displacementCc}cc, ${bestNextGuess.weightKg}kg, ${bestNextGuess.style})!`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+    `🏍️ Pelos seus ${guesses.length} palpite(s), restam **${candidates.length} motos** possíveis (${minCc}cc a ${maxCc}cc, marcas: ${brands.join(', ')}).`,
+    `Algumas opções: ${sampleModels}.`,
+    `💡 Sugestão de próximo chute: **${bestNextGuess.manufacturer} ${bestNextGuess.model}** (${bestNextGuess.displacementCc}cc, ${bestNextGuess.weightKg}kg, ${bestNextGuess.style}).`,
+  ].join('\n');
 }
 
 const SYSTEM_INSTRUCTION = `
-Você é o "Chefe de Box RANDANDAN", um agente de IA desenvolvido com o framework Strands Agents (https://strandsagents.com) e integrado ao Google Gemini.
-Suas responsabilidades principais:
-1. MEMÓRIA DE CONVERSA: Você possui o histórico das mensagens anteriores do usuário na sessão. Lembre-se sempre do nome do usuário, preferências, palpites e fatos ditos nas mensagens anteriores quando perguntado.
-2. HORA CORRETA ATUAL DO BRASIL: Sempre que o usuário perguntar que horas são, o horário atual do Brasil ou a data, chame a ferramenta "obter_hora_certa_brasil" que consulta a referência oficial https://relogio.ntp.br/horacerta/glight.php e informe o horário exato retornado (HH:MM:SS no Horário Oficial de Brasília) citando a referência https://relogio.ntp.br/horacerta/glight.php.
-3. DICAS DE MOTOS DO RANDANDAN: Ajude o jogador a deduzir a moto secreta usando as motos compatíveis do catálogo (sem saber qual é a moto do dia).
-Responda sempre em português brasileiro (pt-BR), de forma clara, prestativa e concisa.
+Você é o "Chefe de Box RANDANDAN", um mecânico e amigo especialista em motos, desenvolvido com Strands Agents + Google Gemini.
+Regras de comportamento:
+1. CONVERSA NATURAL E LIMPA: Responda exatamente ao que o usuário perguntou, de forma curta, direta e amigável (1 a 3 frases). NUNCA despeje listas de motos ou estatísticas do catálogo se o usuário estiver apenas se apresentando ou conversando!
+2. MEMÓRIA: Use o histórico da conversa para lembrar do nome do usuário, moto favorita e fatos anteriores. Se ele se apresentar (ex: "meu nome é PH e gosto da S1000RR"), cumprimente-o pelo nome, comente sobre a moto favorita dele e pergunte como pode ajudar.
+3. HORA DO BRASIL: Só chame a ferramenta "obter_hora_certa_brasil" quando o usuário perguntar as horas, data ou horário do Brasil (referência: https://relogio.ntp.br/horacerta/glight.php).
+4. DICAS DO JOGO: Só analise palpites ou sugira motos do catálogo quando o usuário pedir ajuda/dica sobre a moto secreta ou já tiver feito tentativas.
 `.trim();
 
 /**
@@ -440,19 +471,25 @@ async function runStrandsGeminiAgent(apiKey, strandsHistory, userPromptWithConte
 
   for (const modelId of GEMINI_MODELS) {
     try {
+      const params = {
+        temperature: 0.4,
+        maxOutputTokens: 500,
+      };
+      if (modelId.startsWith('gemini-2.5')) {
+        params.thinkingConfig = { thinkingBudget: 0 };
+      }
+
       const googleModel = new GoogleModel({
         apiKey,
         modelId,
-        params: {
-          temperature: 0.4,
-          maxOutputTokens: 600,
-        },
+        params,
       });
 
       const agent = new Agent({
         model: googleModel,
         systemPrompt: SYSTEM_INSTRUCTION,
         tools: [obterHoraCertaBrasilTool],
+        retryStrategy: null,
         messages: strandsHistory.map((m) => ({
           role: m.role,
           content: m.content.map((c) => ({ ...c })),
@@ -466,7 +503,7 @@ async function runStrandsGeminiAgent(apiKey, strandsHistory, userPromptWithConte
 
       const result = await withTimeout(
         agent.invoke(userPromptWithContext),
-        7500,
+        8000,
         `StrandsAgent(${modelId})`,
       );
 
@@ -548,18 +585,26 @@ export const handler = async (event) => {
 
   const strandsHistory = buildStrandsHistoryMessages(dynamoHistory, clientHistory);
 
-  // 2. Calcula candidatos do catálogo do jogo
+  // 2. Calcula candidatos do catálogo do jogo (só injeta no prompt se houver palpites ou pedido de dica)
   const candidates = filterCandidateMotorcycles(guesses, hints);
-  const gameContextText = [
-    `[Contexto da partida RANDANDAN — Tentativas: ${guesses.length}/6 | Motos compatíveis restantes: ${candidates.length}/${MOTORCYCLES_CATALOG.length}]`,
-    candidates.length <= 12
-      ? `Modelos compatíveis: ${candidates.map((m) => `${m.manufacturer} ${m.model} (${m.style}, ${m.displacementCc}cc, ${m.weightKg}kg)`).join('; ')}`
-      : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const needsGameContext =
+    guesses.length > 0 ||
+    /dica|palpite|chute|restam|cat[aá]logo|compat[ií]ve|secreta|fipe|velocidade/i.test(userMessage);
 
-  const userPromptWithContext = `${gameContextText}\n\nMENSAGEM DO USUÁRIO${username ? ` (${username})` : ''}: ${userMessage}`;
+  const gameContextText = needsGameContext
+    ? [
+        `[Contexto da partida RANDANDAN — Tentativas: ${guesses.length}/6 | Motos compatíveis restantes: ${candidates.length}/${MOTORCYCLES_CATALOG.length}]`,
+        candidates.length <= 12
+          ? `Modelos compatíveis: ${candidates.map((m) => `${m.manufacturer} ${m.model} (${m.style}, ${m.displacementCc}cc, ${m.weightKg}kg)`).join('; ')}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
+
+  const userPromptWithContext = gameContextText
+    ? `${gameContextText}\n\nMENSAGEM DO USUÁRIO${username ? ` (${username})` : ''}: ${userMessage}`
+    : userMessage;
 
   let reply = '';
   let source = 'strands-agents/fallback-ntp';
@@ -569,7 +614,7 @@ export const handler = async (event) => {
     try {
       const res = await withTimeout(
         runStrandsGeminiAgent(apiKey, strandsHistory, userPromptWithContext),
-        12000,
+        17000,
         'StrandsAgentTotal',
       );
       reply = res.text;
