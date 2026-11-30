@@ -338,8 +338,8 @@ function filterCandidateMotorcycles(guesses = [], hints = {}) {
 async function buildFallbackReplyWithNtpAndMemory(userMessage, candidates, guesses, previousMessages) {
   const ntpData = await fetchOfficialBrazilTimeFromNtpBr();
   const asksTime = /hora|hor[aá]rio|rel[oó]gio|ntp|brasil|agora|data|dia/i.test(userMessage);
-  const asksMemory = /meu nome|qual moto|lembra|disse|conversa|anterior|favorit/i.test(userMessage);
-  const asksHints = /dica|palpite|chute|restam|cat[aá]logo|compat[ií]ve|qual moto|ajuda/i.test(userMessage);
+  const asksMemory = /(?:qual(?:\s+[eé])?|lembra|disse|conversa|anterior|sabe\s+meu|esquec)/i.test(userMessage);
+  const asksHints = /dica|palpite|chute|restam|cat[aá]logo|compat[ií]ve|ajuda/i.test(userMessage);
 
   // Extrai fatos ditos pelo usuário (nome, moto favorita, etc.) da mensagem atual e do histórico
   const allUserTexts = [
@@ -351,8 +351,15 @@ async function buildFallbackReplyWithNtpAndMemory(userMessage, candidates, guess
   for (const txt of allUserTexts) {
     const nameMatch = txt.match(/meu nome [eé]\s+([a-zA-ZÀ-ÿ0-9_-]+)/i);
     if (nameMatch?.[1]) rememberedName = nameMatch[1];
-    const bikeMatch = txt.match(/(?:moto favorita|gosto d[aeo]|amo a|prefiro a)\s+(?:[eé]\s+(?:a\s+|o\s+)?)?([a-zA-Z0-9\s-]{2,30})/i);
-    if (bikeMatch?.[1]) rememberedBike = bikeMatch[1].replace(/[.!?]+$/, '').trim();
+    const bikeMatch = txt.match(
+      /(?:minha moto favorita [eé](?:\s+(?:a|o))?|gosto d[aeo]|amo a|prefiro a)\s+([a-zA-Z0-9\s-]{2,28})/i,
+    );
+    if (bikeMatch?.[1]) {
+      const candidateBike = bikeMatch[1].replace(/[.!?,]+$/, '').trim();
+      if (candidateBike && !/^(qual|que|onde|como|quem)\b/i.test(candidateBike)) {
+        rememberedBike = candidateBike;
+      }
+    }
   }
 
   if (asksTime && asksMemory) {
