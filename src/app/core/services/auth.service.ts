@@ -79,22 +79,35 @@ export class AuthService {
 
   /** Login com e-mail e senha (usuário nativo do Cognito). */
   async signIn(email: string, password: string): Promise<void> {
-    try {
-      const result = await signIn({ username: email.trim(), password });
+    const cleanEmail = email.trim();
+    const cognitoUsername = this.toCognitoUsername(cleanEmail);
 
+    const attemptSignIn = async (usernameToTry: string) => {
+      const result = await signIn({ username: usernameToTry, password });
       if (!result.isSignedIn) {
         throw new Error(this.describeSignInStep(result.nextStep.signInStep));
       }
-
       await this.refreshUser();
+    };
+
+    try {
+      try {
+        await attemptSignIn(cognitoUsername);
+      } catch (firstErr) {
+        const errName = (firstErr as { name?: string })?.name;
+        if (
+          cognitoUsername !== cleanEmail &&
+          (errName === 'UserNotFoundException' || errName === 'NotAuthorizedException')
+        ) {
+          await attemptSignIn(cleanEmail);
+        } else {
+          throw firstErr;
+        }
+      }
     } catch (error) {
       if ((error as { name?: string })?.name === 'UserAlreadyAuthenticatedException') {
         await signOut();
-        const retryResult = await signIn({ username: email.trim(), password });
-        if (!retryResult.isSignedIn) {
-          throw new Error(this.describeSignInStep(retryResult.nextStep.signInStep));
-        }
-        await this.refreshUser();
+        await attemptSignIn(cognitoUsername);
         return;
       }
       throw new Error(this.mapErrorMessage(error));
@@ -126,18 +139,34 @@ export class AuthService {
   }
 
   /**
+   * Converte um e-mail em um username determinístico sem formato de e-mail,
+   * pois o User Pool do Cognito está configurado com "email alias"
+   * ("Username cannot be of email format, since user pool is configured for email alias").
+   */
+  private toCognitoUsername(emailOrUsername: string): string {
+    const trimmed = emailOrUsername.trim().toLowerCase();
+    if (!trimmed.includes('@')) {
+      return trimmed;
+    }
+    return trimmed.replace('@', '_at_').replace(/[^a-z0-9_.-]/g, '_');
+  }
+
+  /**
    * Registra um novo usuário nativo no Cognito.
    * Depois de chamar este método, o usuário recebe um código por e-mail
    * que deve ser confirmado com `confirmRegistration`.
    */
   async register(displayName: string, email: string, password: string): Promise<void> {
+    const cleanEmail = email.trim();
+    const cognitoUsername = this.toCognitoUsername(cleanEmail);
+
     try {
       await signUp({
-        username: email.trim(),
+        username: cognitoUsername,
         password,
         options: {
           userAttributes: {
-            email: email.trim(),
+            email: cleanEmail,
             name: displayName.trim(),
           },
           // Ao confirmar o código, o usuário entra automaticamente.
@@ -151,9 +180,11 @@ export class AuthService {
 
   /** Confirma o cadastro com o código enviado por e-mail. */
   async confirmRegistration(email: string, code: string): Promise<void> {
+    const cognitoUsername = this.toCognitoUsername(email);
+
     try {
       const { nextStep } = await confirmSignUp({
-        username: email.trim(),
+        username: cognitoUsername,
         confirmationCode: code.trim(),
       });
 
@@ -171,8 +202,10 @@ export class AuthService {
 
   /** Reenvia o código de confirmação para o e-mail informado. */
   async resendConfirmationCode(email: string): Promise<void> {
+    const cognitoUsername = this.toCognitoUsername(email);
+
     try {
-      await resendSignUpCode({ username: email.trim() });
+      await resendSignUpCode({ username: cognitoUsername });
     } catch (error) {
       throw new Error(this.mapErrorMessage(error));
     }
