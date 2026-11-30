@@ -10,14 +10,38 @@ const COGNITO_JWKS_URL = `${COGNITO_ISSUER}/.well-known/jwks.json`;
 const NTP_REFERENCE_URL = 'https://relogio.ntp.br/horacerta/glight.php';
 const NTP_SYNC_URL = 'https://relogio.ntp.br/horacerta/s.php?zone=-3';
 
-let cachedJwksKeys = null;
+// Chaves públicas RSA (JWKS) oficiais do User Pool us-east-1_BlTSoVg3o para validação instantânea sem timeout de rede
+const EMBEDDED_COGNITO_JWKS = [
+  {
+    alg: 'RS256',
+    e: 'AQAB',
+    kid: '+YQdmtH8JtQH/0Y6Tk4AkNCE0KmRNKwIq5T3EXI7W5Y=',
+    kty: 'RSA',
+    n: '8QMsyjafTTh6xQrvnSjok-74MokTV1kUdb9JMrOpB5SeQuBjzRi01DySXqK_Ecmhro9FjAM60nfVTntN4cSUowL-6i4U3ZpNLjhcu6yZpau6K-6Wc6nI7q56YNRRTqf3bjUBNLcgYVRUeEOpkk8yI_JmGCXnaTZ_DsE5btoh_1JFGUgVbM7edvMjjbIwqqQYU6DvsSzKQVKgUWptlq_cVqyfOgyv3EqvOuC753H-hynpiK8GvA1LiwUMw_prMDG5zClHdfTb7_Socacr5u9WpnUqLI6fMmSZaHrPojBLw3uXYsOxpif6Yy-rSLQ-1MielLUwLwqsWBWFfDZDjYdp8w',
+    use: 'sig',
+  },
+  {
+    alg: 'RS256',
+    e: 'AQAB',
+    kid: 'EjMW3NG424zjW5xdDzE2dUMvT9FOn85Fj8FDL7N8oUQ=',
+    kty: 'RSA',
+    n: 'zJLXn86UCh8fTzrDdxGSGHJvp6j4XqYqQWzuh5LhW8pvbyZ-i-dkj-1QtBOL05jP_Q9me0RZGfWj5dY4wGgufIHTk9NFimdUiKnkvV6mKmcqxjUldDPHi72ibagmzlYbZEjVxW0RQ9xJEybA12pIsR--ROhp7_DwTPRibYgcEOQ_WRu3Iv_lDee1nHIkzgeaE8n_mi0SO3vLFbf2ojY6l-t9sHCNgRe5QxBuMgXeb0kSpKC7ObguNy96XkYr1HvCa_-UOk0msLrfz7CbOJnWGsEaQvEdnOMjyojuRmd_1MD0l-6KOuBeFH_WWnsMXMiGbSagLh9FsxQ1PGhGeNj3cQ',
+    use: 'sig',
+  },
+];
 
-async function getCognitoJwks() {
-  if (cachedJwksKeys) return cachedJwksKeys;
-  const res = await fetch(COGNITO_JWKS_URL);
+let cachedJwksKeys = [...EMBEDDED_COGNITO_JWKS];
+
+async function getCognitoJwks(requiredKid) {
+  if (cachedJwksKeys.some((k) => k.kid === requiredKid)) {
+    return cachedJwksKeys;
+  }
+  const res = await withTimeout(fetch(COGNITO_JWKS_URL), 2500, 'CognitoJWKS');
   if (!res.ok) throw new Error(`Falha ao baixar JWKS do Cognito (HTTP ${res.status})`);
   const data = await res.json();
-  cachedJwksKeys = Array.isArray(data?.keys) ? data.keys : [];
+  if (Array.isArray(data?.keys) && data.keys.length > 0) {
+    cachedJwksKeys = data.keys;
+  }
   return cachedJwksKeys;
 }
 
@@ -40,7 +64,7 @@ async function verifyCognitoJwtToken(rawToken) {
     const audience = payload.aud || payload.client_id;
     if (audience && audience !== COGNITO_APP_CLIENT_ID) return null;
 
-    const keys = await getCognitoJwks();
+    const keys = await getCognitoJwks(header.kid);
     const jwk = keys.find((k) => k.kid === header.kid);
     if (!jwk) return null;
 
