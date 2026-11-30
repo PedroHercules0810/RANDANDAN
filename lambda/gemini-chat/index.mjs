@@ -1,9 +1,60 @@
+import crypto from 'node:crypto';
 import { Agent, tool } from '@strands-agents/sdk';
 import { GoogleModel } from '@strands-agents/sdk/models/google';
 
 const REGION = process.env.AWS_REGION || 'us-east-1';
+const COGNITO_USER_POOL_ID = process.env.COGNITO_USER_POOL_ID || 'us-east-1_BlTSoVg3o';
+const COGNITO_APP_CLIENT_ID = process.env.COGNITO_APP_CLIENT_ID || '70tt8vqjs25aecfgs9ncvsedcs';
+const COGNITO_ISSUER = `https://cognito-idp.${REGION}.amazonaws.com/${COGNITO_USER_POOL_ID}`;
+const COGNITO_JWKS_URL = `${COGNITO_ISSUER}/.well-known/jwks.json`;
 const NTP_REFERENCE_URL = 'https://relogio.ntp.br/horacerta/glight.php';
 const NTP_SYNC_URL = 'https://relogio.ntp.br/horacerta/s.php?zone=-3';
+
+let cachedJwksKeys = null;
+
+async function getCognitoJwks() {
+  if (cachedJwksKeys) return cachedJwksKeys;
+  const res = await fetch(COGNITO_JWKS_URL);
+  if (!res.ok) throw new Error(`Falha ao baixar JWKS do Cognito (HTTP ${res.status})`);
+  const data = await res.json();
+  cachedJwksKeys = Array.isArray(data?.keys) ? data.keys : [];
+  return cachedJwksKeys;
+}
+
+/**
+ * Valida criptograficamente (RS256 via JWKS oficial do Cognito) se o token JWT
+ * foi emitido pelo User Pool do AWS Cognito configurado e ainda não expirou.
+ */
+async function verifyCognitoJwtToken(rawToken) {
+  const token = String(rawToken || '').replace(/^Bearer\s+/i, '').trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8'));
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8'));
+
+    if (payload.iss !== COGNITO_ISSUER) return null;
+    if (payload.exp && Date.now() >= Number(payload.exp) * 1000) return null;
+
+    const audience = payload.aud || payload.client_id;
+    if (audience && audience !== COGNITO_APP_CLIENT_ID) return null;
+
+    const keys = await getCognitoJwks();
+    const jwk = keys.find((k) => k.kid === header.kid);
+    if (!jwk) return null;
+
+    const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+    const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`, 'utf-8');
+    const signature = Buffer.from(parts[2], 'base64url');
+    const isValid = crypto.verify('RSA-SHA256', signingInput, publicKey, signature);
+
+    return isValid ? payload : null;
+  } catch (err) {
+    console.warn('[Strands Agent Lambda] Falha na validação JWT do Cognito:', err?.message || err);
+    return null;
+  }
+}
 
 let cachedDynamoModule = null;
 let cachedDynamoClient = null;
@@ -565,10 +616,46 @@ async function postToWebSocketConnection(event, payload) {
 export const handler = async (event) => {
   console.log('[Strands Agent Lambda] Evento recebido:', JSON.stringify(event));
 
+  // 0. Caso usada como Lambda Authorizer no $connect do API Gateway WebSocket
+  if (event?.methodArn && event?.type === 'REQUEST') {
+    const rawToken =
+      event?.queryStringParameters?.token ||
+      event?.queryStringParameters?.Authorization ||
+      event?.headers?.Authorization ||
+      event?.headers?.authorization;
+    const claims = await verifyCognitoJwtToken(rawToken);
+    if (!claims) {
+      throw new Error('Unauthorized');
+    }
+    return {
+      principalId: String(claims.sub || 'cognito-user'),
+      policyDocument: {
+        Version: '2012-10-17',
+        Statement: [{ Action: 'execute-api:Invoke', Effect: 'Allow', Resource: event.methodArn }],
+      },
+    };
+  }
+
   const routeKey = event?.requestContext?.routeKey;
   const connectionId = event?.requestContext?.connectionId;
 
-  if (routeKey === '$connect' || routeKey === '$disconnect') {
+  // 1. Valida o token JWT do AWS Cognito na abertura da conexão WebSocket ($connect)
+  if (routeKey === '$connect') {
+    const rawToken =
+      event?.queryStringParameters?.token ||
+      event?.queryStringParameters?.Authorization ||
+      event?.headers?.Authorization ||
+      event?.headers?.authorization;
+    const claims = await verifyCognitoJwtToken(rawToken);
+    if (!claims) {
+      console.warn('[Strands Agent Lambda] Conexão WebSocket rejeitada: JWT do Cognito ausente ou inválido.');
+      return { statusCode: 401, body: 'Unauthorized: invalid Cognito JWT' };
+    }
+    console.log(`[Strands Agent Lambda] Conexão WebSocket autenticada via Cognito JWT (sub=${claims.sub})`);
+    return { statusCode: 200, body: 'OK' };
+  }
+
+  if (routeKey === '$disconnect') {
     return { statusCode: 200, body: 'OK' };
   }
 
