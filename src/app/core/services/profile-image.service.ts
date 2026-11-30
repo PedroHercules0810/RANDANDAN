@@ -36,7 +36,8 @@ export interface ProfileImageMetadata {
   updatedAt?: string | null;
 }
 
-const DEFAULT_PROFILE_API_URL = 'https://gaff3pwpe0.execute-api.us-east-1.amazonaws.com/profile';
+const DEFAULT_PROFILE_API_URL = 'https://api.pedrohercules.dengoso.web.ufersa.dev.br/profile';
+const FALLBACK_PROFILE_API_URL = 'https://gaff3pwpe0.execute-api.us-east-1.amazonaws.com/profile';
 const ALLOWED_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -160,7 +161,7 @@ export class ProfileImageService {
       const separator = baseEndpoint.includes('?') ? '&' : '?';
       const urlWithUsername = `${baseEndpoint}${separator}username=${encodeURIComponent(user.displayName)}`;
 
-      const response = await fetch(urlWithUsername, {
+      const response = await this.fetchProfileEndpoint(urlWithUsername, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -285,7 +286,7 @@ export class ProfileImageService {
       const base64DataUrl = await this.blobToDataUrl(file);
       const endpoint = this.endpointSignal();
 
-      const response = await fetch(endpoint, {
+      const response = await this.fetchProfileEndpoint(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -367,7 +368,7 @@ export class ProfileImageService {
       }
 
       const endpoint = this.endpointSignal();
-      const response = await fetch(endpoint, {
+      const response = await this.fetchProfileEndpoint(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -403,7 +404,7 @@ export class ProfileImageService {
       const currentTeam = this.teamService.getCurrentTeam();
       const endpoint = this.endpointSignal();
 
-      const response = await fetch(endpoint, {
+      const response = await this.fetchProfileEndpoint(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -439,7 +440,7 @@ export class ProfileImageService {
       }
 
       const endpoint = this.endpointSignal();
-      const response = await fetch(endpoint, {
+      const response = await this.fetchProfileEndpoint(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -461,6 +462,23 @@ export class ProfileImageService {
       }
     } catch {
       // Ignora erro de rede em background
+    }
+  }
+
+  private async fetchProfileEndpoint(url: string, init: RequestInit): Promise<Response> {
+    try {
+      const res = await fetch(url, init);
+      if (res.status === 403 && url.includes(DEFAULT_PROFILE_API_URL)) {
+        const fallbackUrl = url.replace(DEFAULT_PROFILE_API_URL, FALLBACK_PROFILE_API_URL);
+        return await fetch(fallbackUrl, init);
+      }
+      return res;
+    } catch (err) {
+      if (url.includes(DEFAULT_PROFILE_API_URL)) {
+        const fallbackUrl = url.replace(DEFAULT_PROFILE_API_URL, FALLBACK_PROFILE_API_URL);
+        return await fetch(fallbackUrl, init);
+      }
+      throw err;
     }
   }
 

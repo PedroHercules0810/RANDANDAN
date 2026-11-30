@@ -94,10 +94,10 @@ const environment = {
   },
   websocketUrl:
     readValue('NG_APP_WEBSOCKET_URL', fileVariables) ||
-    'wss://api.pedrohercules.dengoso.web.ufersa.dev.br',
+    'wss://chat.pedrohercules.dengoso.web.ufersa.dev.br',
   profileApiUrl:
     readValue('NG_APP_PROFILE_API_URL', fileVariables) ||
-    'https://gaff3pwpe0.execute-api.us-east-1.amazonaws.com/profile',
+    'https://api.pedrohercules.dengoso.web.ufersa.dev.br/profile',
 };
 
 const output = `// GERADO AUTOMATICAMENTE por scripts/generate-env.mjs — não edite manualmente.

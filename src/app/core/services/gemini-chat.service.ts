@@ -15,7 +15,8 @@ export interface ChatMessage {
   candidatesRemaining?: number;
 }
 
-const DEFAULT_WS_ENDPOINT = 'wss://api.pedrohercules.dengoso.web.ufersa.dev.br';
+const DEFAULT_WS_ENDPOINT = 'wss://chat.pedrohercules.dengoso.web.ufersa.dev.br';
+const FALLBACK_WS_ENDPOINT = 'wss://api.pedrohercules.dengoso.web.ufersa.dev.br';
 
 const WELCOME_MESSAGE: ChatMessage = {
   id: 'welcome-msg',
@@ -94,10 +95,11 @@ export class GeminiChatService {
 
   async reconnect(): Promise<void> {
     this.disconnect();
+    this.endpointSignal.set(DEFAULT_WS_ENDPOINT);
     await this.connect();
   }
 
-  async connect(): Promise<boolean> {
+  async connect(allowFallback = true): Promise<boolean> {
     if (typeof WebSocket === 'undefined') {
       return false;
     }
@@ -119,10 +121,10 @@ export class GeminiChatService {
     this.statusSignal.set('connecting');
     this.errorSignal.set(null);
 
-    const token = await this.authService.getAccessToken();
+    const token = await this.authService.getJwtToken();
     if (!token) {
       this.statusSignal.set('error');
-      this.errorSignal.set('Não foi possível obter o token de acesso do Amazon Cognito.');
+      this.errorSignal.set('Não foi possível obter o token JWT do Amazon Cognito.');
       return false;
     }
 
@@ -151,6 +153,16 @@ export class GeminiChatService {
         };
 
         ws.onerror = () => {
+          if (allowFallback && baseUrl === DEFAULT_WS_ENDPOINT) {
+            console.warn(
+              `[RANDANDAN WebSocket] ${DEFAULT_WS_ENDPOINT} ainda não respondeu, tentando fallback ${FALLBACK_WS_ENDPOINT}...`,
+            );
+            this.socket = null;
+            this.endpointSignal.set(FALLBACK_WS_ENDPOINT);
+            void this.connect(false).then(resolve);
+            return;
+          }
+
           console.error(`[RANDANDAN WebSocket] Erro na conexão com ${baseUrl}`);
           this.statusSignal.set('error');
           this.sendingSignal.set(false);

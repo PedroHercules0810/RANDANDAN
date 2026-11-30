@@ -21,13 +21,13 @@
 
 | Serviço AWS | Identificador / Endpoint Configurado | Observações |
 | :--- | :--- | :--- |
-| **Site em Produção (Amplify / Route 53)** | `https://pedrohercules.dengoso.web.ufersa.dev.br` | SPA Angular com fallback de rotas estáticas gerado no pós-build (`scripts/postbuild-spa.mjs`). |
+| **Site em Produção (Amplify / Route 53)** | `https://www.pedrohercules.dengoso.web.ufersa.dev.br` e `https://pedrohercules.dengoso.web.ufersa.dev.br` | SPA Angular com fallback de rotas estáticas gerado no pós-build (`scripts/postbuild-spa.mjs`). |
 | **Cognito User Pool ID** | `us-east-1_BlTSoVg3o` | Região `us-east-1`. Atenção: após o `B` maiúsculo é a letra `l` (ele minúsculo). |
 | **Cognito App Client ID** | `70tt8vqjs25aecfgs9ncvsedcs` | App Client público (SPA, sem client secret) com suporte a Google OAuth e Cognito User Pool. |
 | **Cognito Hosted UI Domain** | `us-east-1bltsovg3o.auth.us-east-1.amazoncognito.com` | Usado pelo `signInWithRedirect({ provider: 'Google' })`. |
 | **Cognito JWT Issuer URL** | `https://cognito-idp.us-east-1.amazonaws.com/us-east-1_BlTSoVg3o` | Usado no JWT Authorizer da HTTP API (`Audience`: `70tt8vqjs25aecfgs9ncvsedcs`). |
-| **API Gateway 1 (WebSocket API)** | `wss://api.pedrohercules.dengoso.web.ufersa.dev.br` | Domínio customizado mapeado para a WebSocket API. Rota principal: `$default` (com Lambda Proxy Integration e Route Response `$default`). |
-| **API Gateway 2 (HTTP API — `/profile`)** | `https://gaff3pwpe0.execute-api.us-east-1.amazonaws.com/profile` | Stage `$default`. Rotas `GET /profile` e `POST /profile` protegidas por JWT Authorizer (`$request.header.Authorization`). CORS habilitado (`*`). |
+| **API Gateway 1 (WebSocket API — Chat IA)** | `wss://chat.pedrohercules.dengoso.web.ufersa.dev.br` *(com fallback para `wss://api.pedrohercules.dengoso.web.ufersa.dev.br`)* | Domínio customizado `chat.SEUNOME.NOMEGRUPO.web.ufersa.dev.br` mapeado para a WebSocket API. Rota principal: `$default` autenticada com token JWT do AWS Cognito. |
+| **API Gateway 2 (HTTP API — Persistência `/profile`)** | `https://api.pedrohercules.dengoso.web.ufersa.dev.br/profile` *(com fallback para `https://gaff3pwpe0.execute-api.us-east-1.amazonaws.com/profile`)* | Domínio customizado `api.SEUNOME.NOMEGRUPO.web.ufersa.dev.br` mapeado para a HTTP API (Stage `$default`). Rotas `GET /profile` e `POST /profile` protegidas por JWT Authorizer. |
 | **Amazon S3 (Bucket de Imagens)** | `profile` *(ou auto-descoberto via `ListBucketsCommand`)* | Armazena exclusivamente imagens de perfil validadas por MIME e Magic Bytes em `profiles/<slug_usuario>/avatar.<ext>`. |
 | **Amazon DynamoDB (Tabela de Usuários)** | Auto-descoberta via `ListTablesCommand` + `DescribeTableCommand` *(ou `DYNAMODB_TABLE_NAME`)* | **Chave Principal (Partition Key)**: Nome do usuário (`user.displayName`). Guarda `s3Url`, `messages` (lista de chat IA), `scores`, `totalPoints`, `teamId` e `teamName`. |
 | **IAM Execution Role das Lambdas** | `LabRole` (AWS Academy) | Já possui permissões para S3, DynamoDB, CloudWatch Logs e `execute-api:ManageConnections`. Timeout das Lambdas configurado para `15s`–`30s`. |

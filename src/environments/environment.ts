@@ -8,13 +8,15 @@ export const environment = {
     "oauthDomain": "us-east-1bltsovg3o.auth.us-east-1.amazoncognito.com",
     "redirectSignIn": [
       "http://localhost:4200/login",
-      "https://pedrohercules.dengoso.web.ufersa.dev.br/login"
+      "https://pedrohercules.dengoso.web.ufersa.dev.br/login",
+      "https://www.pedrohercules.dengoso.web.ufersa.dev.br/login"
     ],
     "redirectSignOut": [
       "http://localhost:4200/",
-      "https://pedrohercules.dengoso.web.ufersa.dev.br/"
+      "https://pedrohercules.dengoso.web.ufersa.dev.br/",
+      "https://www.pedrohercules.dengoso.web.ufersa.dev.br/"
     ]
   },
-  "websocketUrl": "wss://api.pedrohercules.dengoso.web.ufersa.dev.br",
-  "profileApiUrl": "https://gaff3pwpe0.execute-api.us-east-1.amazonaws.com/profile"
+  "websocketUrl": "wss://chat.pedrohercules.dengoso.web.ufersa.dev.br",
+  "profileApiUrl": "https://api.pedrohercules.dengoso.web.ufersa.dev.br/profile"
 };
