@@ -16,7 +16,6 @@ export interface ChatMessage {
 }
 
 const DEFAULT_WS_ENDPOINT = 'wss://chat.pedrohercules.dengoso.web.ufersa.dev.br';
-const FALLBACK_WS_ENDPOINT = 'wss://api.pedrohercules.dengoso.web.ufersa.dev.br';
 
 const WELCOME_MESSAGE: ChatMessage = {
   id: 'welcome-msg',
@@ -99,7 +98,7 @@ export class GeminiChatService {
     await this.connect();
   }
 
-  async connect(allowFallback = true): Promise<boolean> {
+  async connect(): Promise<boolean> {
     if (typeof WebSocket === 'undefined') {
       return false;
     }
@@ -153,21 +152,11 @@ export class GeminiChatService {
         };
 
         ws.onerror = () => {
-          if (allowFallback && baseUrl === DEFAULT_WS_ENDPOINT) {
-            console.warn(
-              `[RANDANDAN WebSocket] ${DEFAULT_WS_ENDPOINT} ainda não respondeu, tentando fallback ${FALLBACK_WS_ENDPOINT}...`,
-            );
-            this.socket = null;
-            this.endpointSignal.set(FALLBACK_WS_ENDPOINT);
-            void this.connect(false).then(resolve);
-            return;
-          }
-
           console.error(`[RANDANDAN WebSocket] Erro na conexão com ${baseUrl}`);
           this.statusSignal.set('error');
           this.sendingSignal.set(false);
           this.errorSignal.set(
-            `Falha na conexão WebSocket com ${baseUrl}. Verifique se a API WebSocket e o domínio customizado estão ativos.`,
+            `Falha na conexão WebSocket com ${baseUrl}. Tente clicar em "Reconectar" ou faça login novamente no Cognito para renovar o token JWT.`,
           );
           resolve(false);
         };

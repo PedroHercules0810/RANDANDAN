@@ -242,17 +242,34 @@ export class AuthService {
   }
 
   /**
-   * Obtém o Token JWT (ID Token / Access Token) do Amazon Cognito para rotas HTTP/REST
-   * protegidas por Authorizer no API Gateway (como POST /profile e GET /profile).
+   * Obtém o Token JWT (ID Token / Access Token) do Amazon Cognito para rotas HTTP/WebSocket
+   * protegidas no API Gateway, renovando automaticamente se estiver expirado.
    */
   async getJwtToken(): Promise<string | null> {
     try {
-      const session = await fetchAuthSession();
-      const idToken = session.tokens?.idToken?.toString();
-      const accessToken = session.tokens?.accessToken?.toString();
-      return idToken ?? accessToken ?? null;
+      let session = await fetchAuthSession();
+      let token = session.tokens?.idToken?.toString() ?? session.tokens?.accessToken?.toString() ?? null;
+
+      if (token && this.isJwtExpired(token)) {
+        session = await fetchAuthSession({ forceRefresh: true });
+        token = session.tokens?.idToken?.toString() ?? session.tokens?.accessToken?.toString() ?? null;
+      }
+
+      return token;
     } catch {
       return null;
+    }
+  }
+
+  private isJwtExpired(token: string): boolean {
+    try {
+      const parts = token.split('.');
+      if (parts.length !== 3) return true;
+      const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const payload = JSON.parse(atob(base64)) as { exp?: number };
+      return Boolean(payload.exp && Date.now() >= (payload.exp - 30) * 1000);
+    } catch {
+      return false;
     }
   }
 
